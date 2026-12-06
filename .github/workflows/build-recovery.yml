@@ -164,31 +164,53 @@ jobs:
           exit 0
 
       - name: Build recovery
-        # Tee the log to a file: the workflow log endpoint has been returning
-        # Forbidden, so the file is uploaded as an artifact instead.
+        # Everything diagnostic goes into /tmp/out: the build log, the last
+        # lines of ninja output, disk/memory state. The upload runs with
+        # if: always() *inside* this step's job so a failure still ships the
+        # evidence -- the workflow log endpoint for this repo returns
+        # BlobNotFound often enough that the artifact is the only reliable way.
         run: |
           cd "$TWRP_ROOT"
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL=C
-          echo "=== disk before build ==="; df -h /
-          # Poll disk and memory in the background so a failure leaves evidence.
-          ( while true; do sleep 60; echo "=== $(date +%T) ==="; df -h / | tail -1; free -m | head -2; done ) &
+          mkdir -p /tmp/out
+          echo "=== disk before build ===" | tee -a /tmp/build.log
+          df -h / | tee -a /tmp/build.log
+          # Poll disk and memory so a silent kill still leaves a trail.
+          ( while true; do sleep 60; echo "=== $(date +%T) ==="; df -h / | tail -1; free -m | head -2; done ) > /tmp/out/monitor.log 2>&1 &
           MON=$!
-          { lunch twrp_cactus-eng && mka recoveryimage -j2 ; } 2>&1 | tee /tmp/build.log
+          set +e
+          { lunch twrp_cactus-eng && mka recoveryimage -j2 ; } 2>&1 | tee -a /tmp/build.log
           rc=${PIPESTATUS[0]}
           kill $MON 2>/dev/null || true
-          echo "=== disk after build ==="; df -h /
+          set -e
+          {
+            echo "=== exit code: $rc ==="
+            echo "=== disk after build ==="
+            df -h /
+            echo "=== memory after build ==="
+            free -m
+            echo "=== first errors in the log ==="
+            grep -nE "FAILED:|error:|\*\*\* |ninja: build stopped|No space left|Killed" /tmp/build.log | head -40 || echo "(no error lines matched)"
+          } | tee -a /tmp/build.log
+          # Keep a trimmed copy only: the full log can be tens of MB, and the
+          # disk is exactly what is under pressure here.
+          tail -c 3000000 /tmp/build.log > /tmp/out/build-tail.log 2>/dev/null || true
+          # The error summary is small and is what actually gets read first.
+          grep -nE "FAILED:|error:|\*\*\* |ninja: build stopped|No space left|Killed|Segmentation" \
+               /tmp/build.log > /tmp/out/errors.txt 2>/dev/null || true
+          ls -la /tmp/out
           exit $rc
 
-      - name: Upload build log
+      - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
-          path: /tmp/build.log
+          name: build-diagnostics
+          path: /tmp/out/
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 5
 
       - name: Collect the image
         run: |
