@@ -80,15 +80,33 @@ jobs:
           git config --global user.name "twrp-builder"
           git config --global user.email "builder@example.invalid"
 
-      - name: Sync TWRP 11 source
+      - name: Sync TWRP 11 source, trimmed
+        # The checkout filled the volume on its own: 39 GB free before sync,
+        # 822 MB after, so the build never got a chance to start.
+        #
+        # The manifest ships two exclusion lists and default.xml uses the
+        # gentler one. remove-minimal drops 333 projects instead of 102,
+        # including platform/cts (3.6 GB on its own) and tradefederation.
+        # Verified that it still keeps bootable/recovery, system/core,
+        # frameworks/base and build/make, and that the sepolicy entry it
+        # removes is re-added from TeamWin's fork by twrp-extras.xml.
         run: |
           cd "$TWRP_ROOT"
           repo init -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp \
                     -b twrp-11 --depth=1
-          # Trim the groups a recovery build never touches: this saves several
-          # GB and a lot of sync time on a 38 GB volume.
+          sed -i 's|<include name="remove.xml"/>|<include name="remove-minimal.xml"/>|' \
+                  .repo/manifests/default.xml
+          grep -n "remove-minimal" .repo/manifests/default.xml
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
+          du -sh "$TWRP_ROOT" "$TWRP_ROOT/.repo" 2>/dev/null || true
           df -h /
+          # The .repo mirror is only needed to sync; the build reads the work
+          # tree. Reclaiming it typically returns several GB right when out/
+          # needs them most.
+          echo "before reclaim:"; df -h / | tail -1
+          rm -rf "$TWRP_ROOT/.repo/projects" "$TWRP_ROOT/.repo/project-objects" \
+                 "$TWRP_ROOT/.repo/mirror" 2>/dev/null || true
+          echo "after reclaim:"; df -h / | tail -1
 
       - name: Install device tree
         run: |
