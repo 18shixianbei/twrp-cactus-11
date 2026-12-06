@@ -96,7 +96,15 @@ jobs:
                     -b twrp-11 --depth=1
           sed -i 's|<include name="remove.xml"/>|<include name="remove-minimal.xml"/>|' \
                   .repo/manifests/default.xml
-          grep -n "remove-minimal" .repo/manifests/default.xml
+          # remove-minimal also drops two projects that twrp-extras.xml adds
+          # back from TeamWin's forks; repo rejects the duplicate path, so
+          # take those two removals back out before syncing.
+          sed -i -e '/name="platform\/system\/sepolicy"/d' \
+                 -e '/name="platform\/hardware\/interfaces"/d' \
+                 .repo/manifests/remove-minimal.xml
+          grep -nE "remove-minimal|sepolicy|hardware/interfaces" \
+                  .repo/manifests/default.xml .repo/manifests/remove-minimal.xml | head -5
+          echo "removal count: $(grep -c remove-project .repo/manifests/remove-minimal.xml)"
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
           du -sh "$TWRP_ROOT" "$TWRP_ROOT/.repo" 2>/dev/null || true
           df -h /
