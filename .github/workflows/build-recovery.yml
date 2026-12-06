@@ -115,15 +115,23 @@ jobs:
           echo "patch verified in tree"
 
       - name: Patch AOSP for a modern toolchain
+        # Nothing is stubbed out here any more. header-abi-dumper used to be
+        # replaced with a no-op to dodge its ncurses 5 dependency, but the
+        # legacy ncurses packages are installed earlier, and a stub that emits
+        # no JSON breaks header-abi-linker downstream:
+        #   FAILED: libdl_android.so.lsdump
+        #   Failed to parse JSON: * Line 1, Column 1
+        # The real binaries are left alone.
         run: |
           cd "$TWRP_ROOT"
-          export ALLOW_MISSING_DEPENDENCIES=true
-          if [ -f prebuilts/clang-tools/linux-x86/bin/header-abi-dumper ]; then
-            sudo mv prebuilts/clang-tools/linux-x86/bin/header-abi-dumper \
-                    prebuilts/clang-tools/linux-x86/bin/header-abi-dumper.real
-            printf '#!/bin/sh\nexit 0\n' | sudo tee prebuilts/clang-tools/linux-x86/bin/header-abi-dumper >/dev/null
-            sudo chmod +x prebuilts/clang-tools/linux-x86/bin/header-abi-dumper
+          # If an earlier run left stubs behind in this tree, restore them.
+          if [ -f prebuilts/clang-tools/linux-x86/bin/header-abi-dumper.real ]; then
+            sudo rm -f prebuilts/clang-tools/linux-x86/bin/header-abi-dumper
+            sudo mv prebuilts/clang-tools/linux-x86/bin/header-abi-dumper.real \
+                    prebuilts/clang-tools/linux-x86/bin/header-abi-dumper
           fi
+          echo "header-abi-dumper is the real binary:"
+          ls -la prebuilts/clang-tools/linux-x86/bin/header-abi-dumper || true
 
       - name: Add swap headroom
         # Reclaiming .repo leaves ~9.6 GB free, and soong_build plus the first
