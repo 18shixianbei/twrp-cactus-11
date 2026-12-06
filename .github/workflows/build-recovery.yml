@@ -126,41 +126,42 @@ jobs:
           fi
 
       - name: Add swap headroom
-        # Keep the runner's existing swap if there is any, and only add more.
-        # Never swapoff first: a failure after that point would leave the build
-        # with less memory than it started with. Every command is best-effort;
-        # the build proceeds either way and the log shows what was achieved.
+        # Reclaiming .repo leaves ~9.6 GB free, and soong_build plus the first
+        # compile wave wants more RAM than the runner's 7.75 GB. zram costs no
+        # disk. The swapfile path is reinforced unconditionally: GitHub's image
+        # ships a 3 GB /swapfile, and an existence test has silently skipped
+        # this step before, so it is replaced rather than respected.
         run: |
-          free -h
-          df -h /
+          free -h; df -h /
 
-          # zram compresses pages in RAM and costs no disk, which is what this
-          # box needs. The module is often absent on hosted runners; that is
-          # fine, the swapfile below covers it.
           sudo modprobe zram num_devices=1 2>/dev/null || true
-          if [ -e /dev/zram0 ] && ! swapon --show | grep -q zram; then
-            sudo zramctl --find --size 8G 2>/dev/null || true
-            sudo mkswap /dev/zram0 2>/dev/null || true
+          if [ -e /dev/zram0 ]; then
+            sudo zramctl --find --size 8G >/dev/null 2>&1 || true
+            sudo mkswap /dev/zram0 >/dev/null 2>&1 || true
             sudo swapon /dev/zram0 2>/dev/null || true
           fi
 
-          # A small swapfile on top, only if the volume has room for it. 4 GB is
-          # enough to take the edge off soong without crowding out out/.
+          # Replace whatever swapfile exists with a 6 GB one, if there is room.
           avail=$(df --output=avail -BG / | tail -1 | tr -dc '0-9')
+          avail=${avail:-0}
           echo "root volume has ${avail}G free"
-          if [ "${avail:-0}" -ge 12 ] && [ ! -e /swapfile ]; then
-            sudo fallocate -l 4G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none 2>/dev/null || true
-            if [ -s /swapfile ]; then
-              sudo chmod 600 /swapfile || true
+          use_g=6
+          if [ "$avail" -ge "$((use_g + 4))" ]; then
+            sudo swapoff /swapfile 2>/dev/null || true
+            sudo rm -f /swapfile
+            if sudo fallocate -l ${use_g}G /swapfile 2>/dev/null || \
+               sudo dd if=/dev/zero of=/swapfile bs=1M count=$((use_g*1024)) status=none 2>/dev/null; then
+              sudo chmod 600 /swapfile
               sudo mkswap /swapfile >/dev/null 2>&1 || true
               sudo swapon /swapfile 2>/dev/null || true
             fi
+          else
+            echo "not enough room for a ${use_g}G swapfile; keeping whatever is there"
           fi
 
-          echo "--- after ---"
+          echo "--- swap in use ---"
           sudo swapon --show || true
-          free -h
-          df -h /
+          free -h; df -h /
           exit 0
 
       - name: Build recovery
