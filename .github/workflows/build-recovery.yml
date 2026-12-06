@@ -116,34 +116,43 @@ jobs:
             sudo chmod +x prebuilts/clang-tools/linux-x86/bin/header-abi-dumper
           fi
 
-      - name: Add swap that costs no disk
-        # A swapfile is the wrong tool here: the root volume has ~38 GB and the
-        # AOSP 12.1 tree leaves ~13 GB free, while out/ alone wants ~10 GB.
-        # zram compresses pages in RAM instead, so it adds memory headroom
-        # without taking a single byte from the filesystem.
+      - name: Add swap headroom
+        # Keep the runner's existing swap if there is any, and only add more.
+        # Never swapoff first: a failure after that point would leave the build
+        # with less memory than it started with. Every command is best-effort;
+        # the build proceeds either way and the log shows what was achieved.
         run: |
           free -h
-          sudo modprobe zram || true
-          sudo swapoff -a || true
-          sudo modprobe zram num_devices=1 || true
-          if [ -e /dev/zram0 ]; then
-            sudo zramctl --reset /dev/zram0 2>/dev/null || true
-            sudo zramctl --find --size 12G --algorithm zstd 2>/dev/null || \
-              sudo zramctl /dev/zram0 --size 12G --algorithm lz4
-            sudo mkswap /dev/zram0 || true
-            sudo swapon /dev/zram0 || true
+          df -h /
+
+          # zram compresses pages in RAM and costs no disk, which is what this
+          # box needs. The module is often absent on hosted runners; that is
+          # fine, the swapfile below covers it.
+          sudo modprobe zram num_devices=1 2>/dev/null || true
+          if [ -e /dev/zram0 ] && ! swapon --show | grep -q zram; then
+            sudo zramctl --find --size 8G 2>/dev/null || true
+            sudo mkswap /dev/zram0 2>/dev/null || true
+            sudo swapon /dev/zram0 2>/dev/null || true
           fi
-          if ! swapon --show | grep -q zram; then
-            echo "zram unavailable, falling back to a 4 GB swapfile"
-            sudo rm -f /swapfile
-            sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
-            sudo chmod 600 /swapfile
-            sudo mkswap /swapfile
-            sudo swapon /swapfile
+
+          # A small swapfile on top, only if the volume has room for it. 4 GB is
+          # enough to take the edge off soong without crowding out out/.
+          avail=$(df --output=avail -BG / | tail -1 | tr -dc '0-9')
+          echo "root volume has ${avail}G free"
+          if [ "${avail:-0}" -ge 12 ] && [ ! -e /swapfile ]; then
+            sudo fallocate -l 4G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none 2>/dev/null || true
+            if [ -s /swapfile ]; then
+              sudo chmod 600 /swapfile || true
+              sudo mkswap /swapfile >/dev/null 2>&1 || true
+              sudo swapon /swapfile 2>/dev/null || true
+            fi
           fi
+
+          echo "--- after ---"
           sudo swapon --show || true
           free -h
           df -h /
+          exit 0
 
       - name: Build recovery
         # Tee the log to a file: the workflow log endpoint has been returning
@@ -153,8 +162,15 @@ jobs:
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL=C
+          echo "=== disk before build ==="; df -h /
+          # Poll disk and memory in the background so a failure leaves evidence.
+          ( while true; do sleep 60; echo "=== $(date +%T) ==="; df -h / | tail -1; free -m | head -2; done ) &
+          MON=$!
           { lunch twrp_cactus-eng && mka recoveryimage -j2 ; } 2>&1 | tee /tmp/build.log
-          exit ${PIPESTATUS[0]}
+          rc=${PIPESTATUS[0]}
+          kill $MON 2>/dev/null || true
+          echo "=== disk after build ==="; df -h /
+          exit $rc
 
       - name: Upload build log
         if: always()
