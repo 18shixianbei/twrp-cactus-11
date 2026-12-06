@@ -80,42 +80,21 @@ jobs:
           git config --global user.name "twrp-builder"
           git config --global user.email "builder@example.invalid"
 
-      - name: Sync TWRP 11 source, trimmed
-        # The checkout filled the volume on its own: 39 GB free before sync,
-        # 822 MB after, so the build never got a chance to start.
-        #
-        # The manifest ships two exclusion lists and default.xml uses the
-        # gentler one. remove-minimal drops 333 projects instead of 102,
-        # including platform/cts (3.6 GB on its own) and tradefederation.
-        # Verified that it still keeps bootable/recovery, system/core,
-        # frameworks/base and build/make, and that the sepolicy entry it
-        # removes is re-added from TeamWin's fork by twrp-extras.xml.
+      - name: Sync TWRP 11 source
+        # Keep the manifest exactly as upstream ships it. remove.xml already
+        # removes platform/bootable/recovery before including remove-minimal,
+        # which is what lets twrp-extras.xml define that path from TeamWin's
+        # fork; replacing the include with remove-minimal directly breaks that
+        # ordering and repo then reports "duplicate path bootable/recovery".
         run: |
           cd "$TWRP_ROOT"
           repo init -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp \
                     -b twrp-11 --depth=1
-          sed -i 's|<include name="remove.xml"/>|<include name="remove-minimal.xml"/>|' \
-                  .repo/manifests/default.xml
-          # Fix up the trimmed list so twrp-extras.xml can take over.
-          #
-          # remove-minimal.xml is written for a plain AOSP build; it does not
-          # know that twrp-extras redefines seven paths from TeamWin's forks.
-          # repo rejects a path defined twice, so each of those AOSP entries
-          # has to be removed first. It also removes two projects that
-          # twrp-extras adds back, which has the same effect in reverse.
-          sed -i -e '/name="platform\/system\/sepolicy"/d' \
-                 -e '/name="platform\/hardware\/interfaces"/d' \
-                 .repo/manifests/remove-minimal.xml
-          python3 "$GITHUB_WORKSPACE/fix-manifest.py" \
-                  "$TWRP_ROOT/.repo/manifests/remove-minimal.xml"
-          grep -c remove-project .repo/manifests/remove-minimal.xml || true
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
           du -sh "$TWRP_ROOT" "$TWRP_ROOT/.repo" 2>/dev/null || true
           df -h /
-          # The .repo mirror is only needed to sync; the build reads the work
-          # tree. Reclaiming it typically returns several GB right when out/
-          # needs them most.
-          echo "before reclaim:"; df -h / | tail -1
+          # .repo is only needed to sync; the build reads the work tree.
+          # Reclaiming it typically frees several GB right when out/ needs them.
           rm -rf "$TWRP_ROOT/.repo/projects" "$TWRP_ROOT/.repo/project-objects" \
                  "$TWRP_ROOT/.repo/mirror" 2>/dev/null || true
           echo "after reclaim:"; df -h / | tail -1
